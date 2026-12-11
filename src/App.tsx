@@ -1,104 +1,298 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { Activity, Box, CheckCircle2, Code2, Download, Layers, Sparkles } from 'lucide-react';
 import BenchmarksView from './components/BenchmarksView';
+import {
+  BlenderToolRail,
+  BlenderViewportHeader,
+} from './components/BlenderViewportHeader';
+import BottomDock from './components/BottomDock';
+import LibraryView from './components/LibraryView';
+import OutlinerInspector from './components/OutlinerInspector';
+import PBRMapsView from './components/PBRMapsView';
+import TopBar from './components/TopBar';
+import Viewport3D, { type MaterialOverride } from './components/Viewport3D';
 import { exportAssetAsGLB, exportAssetAsOBJ } from './pipeline/assetExporter';
 import { buildAssetPipeline, type BuiltAssetBundle } from './pipeline/pipelineRunner';
 import { PRESET_BLUEPRINTS } from './pipeline/presets';
-import type { AssetBlueprint, PipelineStage } from './types/polygen';
+import type {
+  AssetBlueprint,
+  CameraPreset,
+  HdriPreset,
+  MeshQualityView,
+  PipelineStage,
+  SavedAssetEntry,
+  ShadingMode,
+  StudioTab,
+} from './types/polygen';
 
-type PreviewTab = 'benchmarks' | 'textures' | 'blueprint';
+const STORAGE_KEY = 'polygen_saved_assets_v1';
+
+function loadSavedAssets(): SavedAssetEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<PreviewTab>('benchmarks');
+  const [activeTab, setActiveTab] = useState<StudioTab>('viewport');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [showOverlays, setShowOverlays] = useState(true);
+
   const [prompt, setPrompt] = useState(PRESET_BLUEPRINTS[0].prompt);
-  const [targetFaces, setTargetFaces] = useState(PRESET_BLUEPRINTS[0].recommendedFaces);
+  const [referenceImage, setReferenceImage] = useState<{
+    mimeType: string;
+    data: string;
+    name: string;
+  } | null>(null);
+
   const [blueprint, setBlueprint] = useState<AssetBlueprint>(PRESET_BLUEPRINTS[0]);
+  const [targetFaces, setTargetFaces] = useState<number>(
+    PRESET_BLUEPRINTS[0].recommendedFaces
+  );
   const [bundle, setBundle] = useState<BuiltAssetBundle | null>(null);
   const bundleRef = useRef<BuiltAssetBundle | null>(null);
 
-  const [healthStatus, setHealthStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(
+    PRESET_BLUEPRINTS[0].parts[0]?.id ?? null
+  );
+  const [hiddenPartIds, setHiddenPartIds] = useState<string[]>([]);
+  const [materialOverrides, setMaterialOverrides] = useState<
+    Record<string, MaterialOverride>
+  >({});
+
   const [stage, setStage] = useState<PipelineStage>('completed');
+  const [stageMessage, setStageMessage] = useState('Asset ready for inspection.');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [shadingMode, setShadingMode] = useState<ShadingMode>('pbr');
+  const [hdriPreset, setHdriPreset] = useState<HdriPreset>('studio');
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('perspective');
+  const [cameraTrigger, setCameraTrigger] = useState(0);
+  const [meshQuality, setMeshQuality] = useState<MeshQualityView>('optimized');
+  const [explodeAmount, setExplodeAmount] = useState(0);
+  const [autoRotate, setAutoRotate] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  const rebuildBundle = useCallback((bp: AssetBlueprint, faces: number, blueprintMs = 0) => {
-    const next = buildAssetPipeline(bp, faces, {
-      maxAnisotropy: 4,
-      isSoftwareGl: false,
-      blueprintTimeMs: blueprintMs,
-    });
-    const prev = bundleRef.current;
-    bundleRef.current = next;
-    setBundle(next);
-    if (prev) prev.dispose();
-    return next;
-  }, []);
+  const [savedAssets, setSavedAssets] = useState<SavedAssetEntry[]>(() =>
+    loadSavedAssets()
+  );
+
+  const rendererCapsRef = useRef({
+    maxAnisotropy: 4,
+    isSoftwareGl: false,
+    ready: false,
+  });
+
+  const lastBlueprintMsRef = useRef(0);
+
+  const rebuildBundle = useCallback(
+    (bp: AssetBlueprint, faces: number, blueprintTimeMs = 0) => {
+      const next = buildAssetPipeline(bp, faces, {
+        maxAnisotropy: rendererCapsRef.current.maxAnisotropy,
+        isSoftwareGl: rendererCapsRef.current.isSoftwareGl,
+        blueprintTimeMs,
+      });
+
+      const prev = bundleRef.current;
+      bundleRef.current = next;
+      setBundle(next);
+      if (prev) {
+        prev.dispose();
+      }
+      return next;
+    },
+    []
+  );
+
+  const handleRendererReady = useCallback(
+    (info: { maxAnisotropy: number; isSoftwareGl: boolean }) => {
+      rendererCapsRef.current = { ...info, ready: true };
+      rebuildBundle(blueprint, targetFaces, lastBlueprintMsRef.current);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
   useEffect(() => {
-    rebuildBundle(PRESET_BLUEPRINTS[0], PRESET_BLUEPRINTS[0].recommendedFaces, 0);
-    fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Unhealthy'))))
-      .then(() => setHealthStatus('online'))
-      .catch(() => setHealthStatus('offline'));
-
     return () => {
       bundleRef.current?.dispose();
     };
-  }, [rebuildBundle]);
+  }, []);
 
-  const handleSelectPreset = (bp: AssetBlueprint) => {
-    setErrorMessage(null);
-    setBlueprint(bp);
-    setPrompt(bp.prompt);
-    setTargetFaces(bp.recommendedFaces);
-    setStage('completed');
-    rebuildBundle(bp, bp.recommendedFaces, 0);
-  };
+  // Keyboard shortcut 'H' to toggle Bottom Dock, 'N' to toggle Inspector
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT';
+      if (isInput) return;
+      if (e.key === 'h' || e.key === 'H') {
+        setDockCollapsed((prev) => !prev);
+      } else if (e.key === 'n' || e.key === 'N') {
+        setInspectorOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
+  const targetChangeTimerRef = useRef<number | null>(null);
   const handleTargetFacesChange = (faces: number) => {
     setTargetFaces(faces);
-    rebuildBundle(blueprint, faces, 0);
+    if (targetChangeTimerRef.current) {
+      window.clearTimeout(targetChangeTimerRef.current);
+    }
+    targetChangeTimerRef.current = window.setTimeout(() => {
+      rebuildBundle(blueprint, faces, lastBlueprintMsRef.current);
+    }, 160);
   };
 
-  const handleGenerate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!prompt.trim() || stage === 'blueprint') return;
+  const handleGenerate = async () => {
     setErrorMessage(null);
     setStage('blueprint');
+    setStageMessage('Synthesizing multi-part 3D geometry blueprint...');
     const t0 = performance.now();
 
     try {
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: prompt.trim() }),
+        body: JSON.stringify({
+          prompt: prompt.trim(),
+          referenceImage: referenceImage
+            ? { mimeType: referenceImage.mimeType, data: referenceImage.data }
+            : undefined,
+        }),
       });
+
       const payload = (await res.json()) as {
         blueprint?: AssetBlueprint;
         error?: string;
       };
+
       if (!res.ok || !payload.blueprint) {
-        throw new Error(payload.error || 'Failed to synthesize 3D blueprint.');
+        throw new Error(payload.error || 'Blueprint generation failed.');
       }
+
       const bpMs = Math.round(performance.now() - t0);
+      lastBlueprintMsRef.current = bpMs;
       const nextBp = payload.blueprint;
       const nextFaces = nextBp.recommendedFaces || targetFaces;
+
+      setStage('mesh_gen');
+      setStageMessage('Constructing procedural high-poly sub-parts...');
+      await new Promise((r) => setTimeout(r, 40));
+
+      setStage('qem_opt');
+      setStageMessage('Running Garland-Heckbert QEM decimation & UV mapping...');
+      await new Promise((r) => setTimeout(r, 40));
+
+      setStage('pbr_synth');
+      setStageMessage('Baking Albedo, Normal, Roughness & Metalness maps...');
+      await new Promise((r) => setTimeout(r, 40));
+
       setBlueprint(nextBp);
       setTargetFaces(nextFaces);
-      rebuildBundle(nextBp, nextFaces, bpMs);
+      setExplodeAmount(0);
+      setMeshQuality('optimized');
+      setSelectedPartId(nextBp.parts[0]?.id ?? null);
+      setHiddenPartIds([]);
+      setMaterialOverrides({});
+      const built = rebuildBundle(nextBp, nextFaces, bpMs);
+
+      const newEntry: SavedAssetEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date().toISOString(),
+        targetFaces: nextFaces,
+        blueprint: nextBp,
+        metrics: built.metrics,
+      };
+      setSavedAssets((prev) => {
+        const updated = [newEntry, ...prev].slice(0, 16);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // Ignore storage quota issues
+        }
+        return updated;
+      });
+
       setStage('completed');
+      setStageMessage('3D asset ready for inspection and export.');
     } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unexpected pipeline failure.';
       setStage('failed');
-      setErrorMessage(err instanceof Error ? err.message : 'Pipeline generation failed.');
+      setErrorMessage(msg);
     }
+  };
+
+  const handleLoadBlueprint = (bp: AssetBlueprint, faces?: number) => {
+    const nextFaces = faces ?? bp.recommendedFaces ?? 10000;
+    lastBlueprintMsRef.current = 0;
+    setErrorMessage(null);
+    setBlueprint(bp);
+    setPrompt(bp.prompt);
+    setTargetFaces(nextFaces);
+    setExplodeAmount(0);
+    setMeshQuality('optimized');
+    setSelectedPartId(bp.parts[0]?.id ?? null);
+    setHiddenPartIds([]);
+    setMaterialOverrides({});
+    rebuildBundle(bp, nextFaces, 0);
+    setStage('completed');
+    setActiveTab('viewport');
+  };
+
+  const handleDeleteSaved = (id: string) => {
+    setSavedAssets((prev) => {
+      const updated = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage error
+      }
+      return updated;
+    });
+  };
+
+  const handleTogglePartVisibility = (id: string) => {
+    setHiddenPartIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleUpdatePartMaterial = (id: string, next: MaterialOverride) => {
+    setMaterialOverrides((prev) => ({
+      ...prev,
+      [id]: next,
+    }));
+  };
+
+  const handleResetPartMaterial = (id: string) => {
+    setMaterialOverrides((prev) => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+    // Trigger rebuild of material defaults for that part
+    rebuildBundle(blueprint, targetFaces, lastBlueprintMsRef.current);
   };
 
   const handleExportGLB = async () => {
     if (!bundle || exporting) return;
     setExporting(true);
     try {
-      await exportAssetAsGLB(bundle.optimizedGroup, blueprint.title);
+      const targetGroup =
+        meshQuality === 'raw' ? bundle.rawGroup : bundle.optimizedGroup;
+      await exportAssetAsGLB(targetGroup, blueprint.title);
     } finally {
       setExporting(false);
     }
@@ -106,223 +300,172 @@ export default function App() {
 
   const handleExportOBJ = () => {
     if (!bundle || exporting) return;
-    exportAssetAsOBJ(bundle.optimizedGroup, blueprint.title);
+    const targetGroup =
+      meshQuality === 'raw' ? bundle.rawGroup : bundle.optimizedGroup;
+    exportAssetAsOBJ(targetGroup, blueprint.title);
   };
 
+  const handleCameraPresetChange = (preset: CameraPreset) => {
+    setCameraPreset(preset);
+    setCameraTrigger((c) => c + 1);
+  };
+
+  const selectedPartName =
+    blueprint.parts.find((p) => p.id === selectedPartId)?.name ?? null;
+
   return (
-    <div className="min-h-screen bg-[#181818] text-[#E5E5E5] flex flex-col">
-      <header className="h-14 px-5 border-b border-[#2A2A2A] bg-[#1F1F1F] flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3">
-          <Box className="w-5 h-5 text-[#E88D2A]" />
-          <span className="font-display text-base font-bold tracking-tight">PolyGen</span>
-          <span className="text-[11px] px-2 py-0.5 rounded bg-[#2B2B2B] border border-[#383838] text-[#9B9B9B]">
-            Week 1–2 Milestone Preview (API + Pipeline)
-          </span>
-        </div>
+    <div className="h-screen w-screen flex flex-col bg-[#181818] text-[#E5E5E5] overflow-hidden">
+      <TopBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onExportGLB={handleExportGLB}
+        exporting={exporting}
+        hasAsset={Boolean(bundle)}
+      />
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded bg-[#242424] border border-[#323232]">
-            <Activity
-              className={`w-3.5 h-3.5 ${
-                healthStatus === 'online'
-                  ? 'text-emerald-400'
-                  : healthStatus === 'offline'
-                    ? 'text-red-400'
-                    : 'text-amber-400'
-              }`}
+      <main className="relative flex-1 min-h-0 flex overflow-hidden">
+        {/* Persistent Blender Layout Workspace (Left Tool Rail + Center 3D Viewport + Right Outliner/Properties) */}
+        <div
+          className={`absolute inset-0 flex ${
+            activeTab === 'viewport'
+              ? 'visible pointer-events-auto'
+              : 'invisible pointer-events-none'
+          }`}
+        >
+          <BlenderToolRail
+            shadingMode={shadingMode}
+            onShadingModeChange={setShadingMode}
+            autoRotate={autoRotate}
+            onAutoRotateChange={setAutoRotate}
+            showOverlays={showOverlays}
+            onToggleOverlays={() => setShowOverlays((v) => !v)}
+            onResetCamera={() => handleCameraPresetChange('perspective')}
+          />
+
+          <div className="relative flex-1 min-w-0 flex flex-col">
+            <BlenderViewportHeader
+              meshQuality={meshQuality}
+              onMeshQualityChange={setMeshQuality}
+              cameraPreset={cameraPreset}
+              onCameraPresetChange={handleCameraPresetChange}
+              hdriPreset={hdriPreset}
+              onHdriPresetChange={setHdriPreset}
+              inspectorOpen={inspectorOpen}
+              onToggleInspector={() => setInspectorOpen((v) => !v)}
+              selectedPartName={selectedPartName}
             />
-            <span className="text-[#C8C8C8]">
-              Backend API:{' '}
-              {healthStatus === 'online'
-                ? 'Online'
-                : healthStatus === 'offline'
-                  ? 'Offline'
-                  : 'Checking...'}
-            </span>
-          </div>
 
-          <button
-            type="button"
-            onClick={handleExportGLB}
-            disabled={!bundle || exporting}
-            className="h-8 px-3 rounded bg-[#5680C2] hover:bg-[#6790D0] disabled:opacity-50 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export .GLB
-          </button>
-          <button
-            type="button"
-            onClick={handleExportOBJ}
-            disabled={!bundle || exporting}
-            className="h-8 px-3 rounded bg-[#2B2B2B] hover:bg-[#363636] border border-[#3E3E3E] disabled:opacity-50 text-xs font-medium text-[#E5E5E5] flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export .OBJ
-          </button>
-        </div>
-      </header>
-
-      <section className="border-b border-[#2A2A2A] bg-[#202227] px-5 py-4">
-        <div className="max-w-6xl mx-auto space-y-4">
-          <form onSubmit={handleGenerate} className="flex flex-col md:flex-row gap-3">
-            <input
-              type="text"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe a 3D asset to test Week 1 Gemini Blueprint + Week 2 QEM/PBR Pipeline..."
-              className="flex-1 h-10 px-3.5 rounded bg-[#181818] border border-[#383838] text-sm text-[#E5E5E5] focus:outline-none focus:border-[#5680C2]"
-            />
-            <button
-              type="submit"
-              disabled={stage === 'blueprint'}
-              className="h-10 px-4 rounded bg-[#E88D2A] hover:bg-[#F29B3D] disabled:opacity-60 text-xs font-semibold text-[#141414] flex items-center justify-center gap-2 cursor-pointer shrink-0"
-            >
-              <Sparkles className="w-4 h-4" />
-              {stage === 'blueprint' ? 'Generating Blueprint...' : 'Generate via /api/generate'}
-            </button>
-          </form>
-
-          {errorMessage && (
-            <div className="px-3.5 py-2 rounded bg-red-950/50 border border-red-800/60 text-xs text-red-300">
-              {errorMessage}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-[#9B9B9B] mr-1">Week 2 Presets:</span>
-              {PRESET_BLUEPRINTS.map((preset) => {
-                const active = blueprint.title === preset.title;
-                return (
-                  <button
-                    key={preset.title}
-                    type="button"
-                    onClick={() => handleSelectPreset(preset)}
-                    className={`px-2.5 py-1 rounded text-xs border cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#5680C2]/20 border-[#5680C2] text-[#E5E5E5]'
-                        : 'bg-[#262626] border-[#383838] text-[#A8A8A8] hover:text-[#E5E5E5]'
-                    }`}
-                  >
-                    {preset.title}
-                  </button>
-                );
-              })}
-            </div>
-
-            <label className="flex items-center gap-3 text-xs text-[#C8C8C8]">
-              <span>QEM Target Triangles:</span>
-              <input
-                type="range"
-                min={3000}
-                max={24000}
-                step={500}
-                value={targetFaces}
-                onChange={(e) => handleTargetFacesChange(Number(e.target.value))}
-                className="studio-slider w-36"
+            <div className="relative flex-1 min-h-0">
+              <Viewport3D
+                bundle={bundle}
+                shadingMode={shadingMode}
+                hdriPreset={hdriPreset}
+                cameraPreset={cameraPreset}
+                cameraTrigger={cameraTrigger}
+                meshQuality={meshQuality}
+                explodeAmount={explodeAmount}
+                autoRotate={autoRotate}
+                selectedPartId={selectedPartId}
+                hiddenPartIds={hiddenPartIds}
+                materialOverrides={materialOverrides}
+                showOverlays={showOverlays}
+                onSelectPart={setSelectedPartId}
+                onRendererReady={handleRendererReady}
               />
-              <span className="font-mono-tabular text-[#89B4FA] w-14 text-right">
-                {targetFaces.toLocaleString()}
-              </span>
-            </label>
-          </div>
-        </div>
-      </section>
 
-      <nav className="px-5 border-b border-[#2A2A2A] bg-[#1B1B1B] flex items-center gap-6">
-        <button
-          type="button"
-          onClick={() => setActiveTab('benchmarks')}
-          className={`h-10 text-xs font-medium flex items-center gap-1.5 border-b-2 cursor-pointer ${
-            activeTab === 'benchmarks'
-              ? 'border-[#E88D2A] text-white'
-              : 'border-transparent text-[#9B9B9B] hover:text-[#E5E5E5]'
-          }`}
-        >
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          QEM Benchmarks & Topology
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('textures')}
-          className={`h-10 text-xs font-medium flex items-center gap-1.5 border-b-2 cursor-pointer ${
-            activeTab === 'textures'
-              ? 'border-[#E88D2A] text-white'
-              : 'border-transparent text-[#9B9B9B] hover:text-[#E5E5E5]'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          Synthesized PBR Maps ({bundle?.pbrPreviews.length ?? 0})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('blueprint')}
-          className={`h-10 text-xs font-medium flex items-center gap-1.5 border-b-2 cursor-pointer ${
-            activeTab === 'blueprint'
-              ? 'border-[#E88D2A] text-white'
-              : 'border-transparent text-[#9B9B9B] hover:text-[#E5E5E5]'
-          }`}
-        >
-          <Code2 className="w-3.5 h-3.5" />
-          Blueprint JSON Schema Output
-        </button>
-      </nav>
-
-      <main className="flex-1 min-h-0 bg-[#1D1F24]">
-        {activeTab === 'benchmarks' && (
-          <BenchmarksView blueprint={blueprint} metrics={bundle?.metrics ?? null} />
-        )}
-
-        {activeTab === 'textures' && (
-          <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-            <div>
-              <h1 className="font-display text-xl font-semibold text-[#E5E5E5]">
-                Procedural PBR Texture Channels — {blueprint.title}
-              </h1>
-              <p className="text-xs text-[#9B9B9B] mt-1">
-                Generated client-side by pbrTextureEngine.ts (Week 2). Full interactive 3D WebGL Viewport arrives in Week 3.
-              </p>
-            </div>
-            <div className="space-y-6">
-              {(bundle?.pbrPreviews ?? []).map((item) => (
-                <div
-                  key={item.partName}
-                  className="bg-[#242424] border border-[#383838] rounded-md p-4 space-y-3"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#E5E5E5]">{item.partName}</span>
-                    <span className="text-[#9B9B9B] capitalize">
-                      {item.pattern.replace('_', ' ')}
-                    </span>
+              {/* Blender-style top-left viewport statistics text */}
+              {activeTab === 'viewport' && showOverlays && (
+                <div className="absolute top-3.5 left-4 z-10 pointer-events-none">
+                  <div className="font-display text-sm font-semibold text-[#E5E5E5] tracking-tight">
+                    {blueprint.title}
                   </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    {[
-                      { label: 'Albedo', url: item.albedoUrl },
-                      { label: 'Normal', url: item.normalUrl },
-                      { label: 'Roughness', url: item.roughnessUrl },
-                      { label: 'Metalness', url: item.metalnessUrl },
-                    ].map((ch) => (
-                      <div key={ch.label} className="space-y-1.5">
-                        <img
-                          src={ch.url}
-                          alt={`${item.partName} ${ch.label}`}
-                          className="w-full aspect-square object-cover rounded border border-[#323232]"
-                        />
-                        <div className="text-[11px] text-[#A8A8A8]">{ch.label}</div>
-                      </div>
-                    ))}
+                  <div className="mt-0.5 text-[11px] text-[#A0A0A0] font-mono-tabular flex flex-wrap items-center gap-1.5">
+                    <span>User Perspective</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{blueprint.parts.length} Objects</span>
+                    {bundle && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {(meshQuality === 'raw'
+                            ? bundle.metrics.rawFaces
+                            : bundle.metrics.optimizedFaces
+                          ).toLocaleString()}{' '}
+                          Triangles
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
-              ))}
+              )}
+
+              {activeTab === 'viewport' && (
+                <BottomDock
+                  collapsed={dockCollapsed}
+                  onToggleCollapse={() => setDockCollapsed((v) => !v)}
+                  prompt={prompt}
+                  onPromptChange={setPrompt}
+                  referenceImage={referenceImage}
+                  onReferenceImageChange={setReferenceImage}
+                  onGenerate={handleGenerate}
+                  stage={stage}
+                  stageMessage={stageMessage}
+                  errorMessage={errorMessage}
+                  targetFaces={targetFaces}
+                  onTargetFacesChange={handleTargetFacesChange}
+                  explodeAmount={explodeAmount}
+                  onExplodeChange={setExplodeAmount}
+                  metrics={bundle?.metrics ?? null}
+                  onExportGLB={handleExportGLB}
+                  onExportOBJ={handleExportOBJ}
+                  exporting={exporting}
+                />
+              )}
             </div>
+          </div>
+
+          {inspectorOpen && (
+            <OutlinerInspector
+              blueprint={blueprint}
+              metrics={bundle?.metrics ?? null}
+              selectedPartId={selectedPartId}
+              hiddenPartIds={hiddenPartIds}
+              materialOverrides={materialOverrides}
+              onSelectPart={setSelectedPartId}
+              onToggleVisibility={handleTogglePartVisibility}
+              onUpdateMaterial={handleUpdatePartMaterial}
+              onResetMaterial={handleResetPartMaterial}
+            />
+          )}
+        </div>
+
+        {activeTab === 'pbr_maps' && (
+          <div className="relative z-10 flex-1 h-full bg-[#1D1F24]">
+            <PBRMapsView
+              title={blueprint.title}
+              previews={bundle?.pbrPreviews ?? []}
+            />
           </div>
         )}
 
-        {activeTab === 'blueprint' && (
-          <div className="max-w-6xl mx-auto px-6 py-8">
-            <pre className="bg-[#181818] border border-[#323232] rounded-md p-4 text-xs font-mono-tabular text-[#C8D3E6] overflow-x-auto max-h-[65vh]">
-              {JSON.stringify(blueprint, null, 2)}
-            </pre>
+        {activeTab === 'benchmarks' && (
+          <div className="relative z-10 flex-1 h-full bg-[#1D1F24]">
+            <BenchmarksView
+              blueprint={blueprint}
+              metrics={bundle?.metrics ?? null}
+            />
+          </div>
+        )}
+
+        {activeTab === 'library' && (
+          <div className="relative z-10 flex-1 h-full bg-[#1D1F24]">
+            <LibraryView
+              presets={PRESET_BLUEPRINTS}
+              savedAssets={savedAssets}
+              activeTitle={blueprint.title}
+              onLoadBlueprint={handleLoadBlueprint}
+              onDeleteSaved={handleDeleteSaved}
+            />
           </div>
         )}
       </main>
