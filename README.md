@@ -6,7 +6,7 @@ PolyGen turns a text prompt (and optional reference image) into a multi-part, PB
 
 ## Status
 
-**Week 3 completed** — AI Blueprint Backend, Procedural Geometry & QEM Pipeline, and Blender-Style 3D Viewport & Studio Controls implemented. *(Week 4 integration & asset browser views coming next.)*
+**Week 4 completed** — Full PolyGen Generative Text-to-3D PBR Asset Studio is live, integrating AI blueprint synthesis, procedural geometry, QEM decimation, PBR texture baking, interactive WebGL inspection, texture atlas viewer, topology benchmarks, and asset library persistence.
 
 ## How It Works
 
@@ -36,6 +36,8 @@ Text / Image Prompt -> Gemini Blueprint JSON -> Procedural Mesh Gen -> QEM Decim
 .
 ├── server.ts                          # Express + Vite middleware & /api/generate endpoint
 ├── src/
+│   ├── App.tsx                        # Main Blender-style studio workspace & state orchestration
+│   ├── main.tsx                       # React root mount
 │   ├── types/polygen.ts               # Blueprint, geometry, PBR & telemetry types
 │   ├── pipeline/
 │   │   ├── meshGenerator.ts           # 8 procedural 3D geometry builders
@@ -50,7 +52,9 @@ Text / Image Prompt -> Gemini Blueprint JSON -> Procedural Mesh Gen -> QEM Decim
 │       ├── BlenderViewportHeader.tsx  # Tool rail, camera & HDRI presets
 │       ├── BottomDock.tsx             # Prompt, reference image & QEM controls
 │       ├── OutlinerInspector.tsx      # Scene hierarchy & live PBR material overrides
-│       └── BenchmarksView.tsx         # Polygon reduction & stage latency metrics
+│       ├── PBRMapsView.tsx            # UV & PBR texture atlas inspector + PNG downloads
+│       ├── BenchmarksView.tsx         # Polygon reduction & stage latency metrics
+│       └── LibraryView.tsx            # Preset & localStorage saved asset browser
 └── package.json
 ```
 
@@ -61,7 +65,15 @@ Text / Image Prompt -> Gemini Blueprint JSON -> Procedural Mesh Gen -> QEM Decim
 | **Week 1** | Project setup, TypeScript domain schemas & Express Gemini `/api/generate` backend | Done |
 | **Week 2** | Procedural geometry engine, QEM decimation, PBR texture baking, presets & exporters | Done |
 | **Week 3** | Interactive WebGL 3D viewport, Blender-style toolbars, bottom dock & outliner inspector | Done |
-| **Week 4** | PBR Texture Atlas view, Asset Library browser & full Studio App integration | Upcoming |
+| **Week 4** | PBR Texture Atlas view, Asset Library browser & full Studio App integration | Done |
+
+## Studio Workspace & Shortcuts
+
+- **Layout**: Interactive 3D WebGL viewport with 5 shading modes (`pbr`, `clay`, `wireframe`, `normals`, `uv_checker`), 4 HDRI presets (`studio`, `sunset`, `warehouse`, `noir`), camera presets, exploded-view slider, and live per-part PBR material overrides.
+- **UV & PBR Maps**: Per-part Albedo, Tangent-Space Normal, Roughness, and Metalness previews with individual PNG downloads.
+- **Topology & Stats**: Raw vs. QEM-optimized triangle/vertex counts, polygon reduction %, estimated `.glb` size, and per-stage latency breakdown.
+- **Asset Browser**: Instant switching across 4 curated multi-part presets and `localStorage`-persisted generated assets.
+- **Keyboard Shortcuts**: Press `H` to toggle the Bottom Dock, and `N` to toggle the Outliner & Material Inspector.
 
 ## Getting Started
 
